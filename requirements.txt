@@ -1,0 +1,5 @@
+numpy>=1.26,<3
+faster-whisper==1.2.1
+anthropic>=0.40
+keyring>=25
+PyAudioWPatch==0.2.12.7; sys_platform == "win32"
