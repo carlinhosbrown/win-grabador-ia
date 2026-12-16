@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "GrabadorIA"
-KEYRING_SERVICE = "GrabadorIA"
-KEYRING_USER = "anthropic_api_key"
 
 
 def app_data_dir() -> Path:
@@ -39,10 +37,10 @@ class Config:
     my_name: str = "Yo"
     others_name: str = "Otros"
     # Resumen
-    provider: str = "claude"  # claude | ollama | ninguno
-    claude_model: str = "claude-sonnet-5-5"
-    ollama_url: str = "http://localhost:11434"
-    ollama_model: str = "qwen2.5:7b"
+    provider: str = "claude"  # id de grabador/providers.py (claude, openai, deepseek, gemini, ollama…) o "ninguno"
+    models: dict = field(default_factory=dict)  # {id_proveedor: modelo} si se cambia el de por defecto
+    base_urls: dict = field(default_factory=dict)  # {id_proveedor: url} si se cambia la de por defecto
+    custom_providers: list = field(default_factory=list)  # proveedores extra definidos a mano (ver README)
     summary_language: str = "español"
     keep_audio: bool = True
 
@@ -57,6 +55,14 @@ class Config:
             data = json.loads(cls.path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return cfg
+        if not isinstance(data, dict):
+            return cfg
+        # Migración desde la versión con solo Claude/Ollama
+        legacy = {"claude_model": ("models", "claude"), "ollama_model": ("models", "ollama"),
+                  "ollama_url": ("base_urls", "ollama")}
+        for old, (target, pid) in legacy.items():
+            if data.get(old):
+                data.setdefault(target, {}).setdefault(pid, data[old])
         known = {f.name for f in fields(cls)}
         for key, value in data.items():
             if key in known:
@@ -66,28 +72,3 @@ class Config:
     def save(self) -> None:
         self.path().write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
 
-
-def get_api_key() -> str:
-    """Clave de Anthropic: variable de entorno o Administrador de credenciales de Windows."""
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if key:
-        return key
-    try:
-        import keyring
-
-        return (keyring.get_password(KEYRING_SERVICE, KEYRING_USER) or "").strip()
-    except Exception:
-        return ""
-
-
-def set_api_key(key: str) -> None:
-    """Guarda la clave en el Administrador de credenciales de Windows (por usuario, sin admin)."""
-    import keyring
-
-    if key:
-        keyring.set_password(KEYRING_SERVICE, KEYRING_USER, key.strip())
-    else:
-        try:
-            keyring.delete_password(KEYRING_SERVICE, KEYRING_USER)
-        except Exception:
-            pass

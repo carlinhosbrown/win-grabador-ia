@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import queue
 import subprocess
@@ -14,11 +15,13 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from . import __version__
-from .config import Config, get_api_key, set_api_key
+from . import providers
+from .config import Config
 from .pipeline import new_meeting_folder, process, process_existing_file
 from .transcriber import format_time
 
 NO_MIC = "(sin micrófono)"
+NO_SUMMARY = "Ninguno (solo transcribir)"
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"]
 
 
@@ -55,14 +58,30 @@ class SettingsDialog(tk.Toplevel):
         entry = lambda var: ttk.Entry(frm, textvariable=var, width=48)  # noqa: E731
 
         ttk.Label(frm, text="Resumen", font=("Segoe UI", 10, "bold")).grid(row=row, column=0, sticky="w"); row += 1
-        add("Motor de resumen", "provider",
-            lambda v: ttk.Combobox(frm, textvariable=v, values=["claude", "ollama", "ninguno"], state="readonly"),
-            tk.StringVar(value=self.cfg.provider))
-        self.key_var = tk.StringVar(value=get_api_key())
-        add("Clave API de Anthropic", None, lambda v: ttk.Entry(frm, textvariable=v, width=48, show="•"), self.key_var)
-        add("Modelo de Claude", "claude_model", entry, tk.StringVar(value=self.cfg.claude_model))
-        add("URL de Ollama", "ollama_url", entry, tk.StringVar(value=self.cfg.ollama_url))
-        add("Modelo de Ollama", "ollama_model", entry, tk.StringVar(value=self.cfg.ollama_model))
+        # Proveedor de IA: los campos de clave, modelo y URL cambian según el elegido
+        self.plist = providers.all_providers(self.cfg)
+        self.labels = [p.label for p in self.plist] + [NO_SUMMARY]
+        self.edits: dict[str, dict[str, str]] = {}  # cambios sin guardar por proveedor
+        self.current = self.cfg.provider
+        current_label = next((p.label for p in self.plist if p.id == self.current), NO_SUMMARY)
+        self.provider_var = tk.StringVar(value=current_label)
+        combo = add("Proveedor de IA", None,
+                    lambda v: ttk.Combobox(frm, textvariable=v, values=self.labels, state="readonly", width=46),
+                    self.provider_var)
+        combo.bind("<<ComboboxSelected>>", lambda e: self._switch_provider())
+        self.key_var, self.model_var, self.url_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.key_entry = add("Clave API", None, lambda v: ttk.Entry(frm, textvariable=v, width=48, show="•"), self.key_var)
+        self.model_entry = add("Modelo", None, entry, self.model_var)
+        self.url_entry = add("URL base", None, entry, self.url_var)
+        self.help_label = ttk.Label(frm, text="", foreground="#555", wraplength=380, justify="left")
+        self.help_label.grid(row=row, column=1, sticky="w"); row += 1
+        test_row = ttk.Frame(frm)
+        test_row.grid(row=row, column=1, sticky="w", pady=(2, 4)); row += 1
+        self.test_btn = ttk.Button(test_row, text="Probar conexión", command=self._test)
+        self.test_btn.pack(side="left")
+        self.test_label = ttk.Label(test_row, text="", wraplength=280)
+        self.test_label.pack(side="left", padx=8)
+        self._load_provider_fields()
         add("Idioma del resumen", "summary_language", entry, tk.StringVar(value=self.cfg.summary_language))
 
         ttk.Label(frm, text="Transcripción (local)", font=("Segoe UI", 10, "bold")).grid(row=row, column=0, sticky="w", pady=(10, 0)); row += 1
@@ -88,16 +107,101 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(btns, text="Guardar", command=self.save).pack(side="right")
         self.grab_set()
 
+    def _provider_by_label(self, label: str) -> str:
+        return next((p.id for p in self.plist if p.label == label), providers.NONE_ID)
+
+    def _stash(self) -> None:
+        if self.current != providers.NONE_ID:
+            self.edits[self.current] = {"key": self.key_var.get().strip(), "model": self.model_var.get().strip(),
+                                        "url": self.url_var.get().strip()}
+
+    def _load_provider_fields(self) -> None:
+        pid = self.current
+        self.test_label.configure(text="")
+        if pid == providers.NONE_ID:
+            for var in (self.key_var, self.model_var, self.url_var):
+                var.set("")
+            for w in (self.key_entry, self.model_entry, self.url_entry, self.test_btn):
+                w.configure(state="disabled")
+            self.help_label.configure(text="Solo se guarda la transcripción, sin resumen.")
+            return
+        p = providers.resolve(self.cfg, pid)
+        saved = self.edits.get(pid)
+        self.key_var.set(saved["key"] if saved else providers.get_api_key(p))
+        self.model_var.set(saved["model"] if saved else p.model)
+        self.url_var.set(saved["url"] if saved else p.base_url)
+        for w in (self.key_entry, self.model_entry, self.url_entry, self.test_btn):
+            w.configure(state="normal")
+        where = "Local: el texto no sale del ordenador." if p.local else "Nube: se envía el texto de la transcripción (no el audio)."
+        key_note = "" if p.needs_key else " La clave es opcional."
+        url_note = " Vacía = URL oficial de Anthropic." if p.kind == "anthropic" else ""
+        self.help_label.configure(text=f"{where}{key_note}{url_note}\n{p.help}")
+
+    def _switch_provider(self) -> None:
+        self._stash()
+        self.current = self._provider_by_label(self.provider_var.get())
+        self._load_provider_fields()
+
+    def _apply_provider_edits(self, cfg: Config) -> None:
+        """Pasa a cfg el modelo/URL de cada proveedor tocado (solo si difieren del valor por defecto)."""
+        self._stash()
+        cfg.provider = self.current
+        cfg.models = dict(cfg.models or {})
+        cfg.base_urls = dict(cfg.base_urls or {})
+        for pid, e in self.edits.items():
+            default = providers.get_provider(pid, cfg)
+            for store, value, dflt in ((cfg.models, e["model"], default.model),
+                                       (cfg.base_urls, e["url"], default.base_url)):
+                if value and value != dflt:
+                    store[pid] = value
+                else:
+                    store.pop(pid, None)
+
+    def _test(self) -> None:
+        trial = copy.deepcopy(self.cfg)  # se prueba sin tocar la configuración hasta pulsar Guardar
+        self._apply_provider_edits(trial)
+        pid, key = self.current, self.key_var.get()
+        self.test_btn.configure(state="disabled")
+        self.test_label.configure(text="Probando…", foreground="")
+
+        result: list[tuple[str, str]] = []
+
+        def worker() -> None:
+            try:
+                answer = providers.check_connection(trial, pid, key)
+                result.append((f"Funciona. Respuesta: {answer}", "#1a7f37"))
+            except Exception as exc:  # noqa: BLE001
+                result.append((f"Error: {exc}", "#b42318"))
+
+        def poll() -> None:  # tkinter no es seguro entre hilos: se consulta desde el hilo de la ventana
+            if not self.winfo_exists():
+                return
+            if not result:
+                self.after(150, poll)
+                return
+            msg, color = result[0]
+            self.test_label.configure(text=msg, foreground=color)
+            self.test_btn.configure(state="normal")
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(150, poll)
+
     def save(self) -> None:
         for key, var in self.vars.items():
             value = var.get()
             setattr(self.cfg, key, value.strip() if isinstance(value, str) else value)
-        try:
-            if self.key_var.get().strip() != get_api_key():
-                set_api_key(self.key_var.get().strip())
-        except Exception as exc:
-            messagebox.showwarning("Clave API", f"No se pudo guardar la clave en el Administrador de credenciales:\n{exc}\n"
-                                   "Puedes definir la variable de entorno ANTHROPIC_API_KEY en su lugar.", parent=self)
+        self._apply_provider_edits(self.cfg)
+        for pid, e in self.edits.items():
+            p = providers.get_provider(pid, self.cfg)
+            if os.environ.get(p.env_var):
+                continue  # la clave viene de una variable de entorno: no se toca
+            try:
+                if e["key"] != providers.get_api_key(p):
+                    providers.set_api_key(p, e["key"])
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showwarning("Clave API", f"No se pudo guardar la clave de {p.label} en el Administrador de "
+                                       f"credenciales:\n{exc}\nPuedes definir la variable de entorno {p.env_var} en su lugar.",
+                                       parent=self)
         self.cfg.save()
         self.destroy()
 

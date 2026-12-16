@@ -9,7 +9,8 @@ from typing import Callable
 
 from . import summarizer
 from .audio import wav_rms
-from .config import Config, get_api_key
+from .config import Config
+from .providers import build_llm
 from .transcriber import Transcriber, format_transcript, merge_segments
 
 Progress = Callable[[float, str], None]
@@ -29,17 +30,6 @@ def new_meeting_folder(cfg: Config) -> Path:
     folder = Path(cfg.output_dir) / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     folder.mkdir(parents=True, exist_ok=True)
     return folder
-
-
-def build_llm(cfg: Config):
-    if cfg.provider == "claude":
-        key = get_api_key()
-        if not key:
-            raise RuntimeError("Falta la clave de la API de Anthropic. Añádela en Configuración.")
-        return summarizer.claude_llm(key, cfg.claude_model), 300_000
-    if cfg.provider == "ollama":
-        return summarizer.ollama_llm(cfg.ollama_url, cfg.ollama_model), 24_000
-    return None, 0
 
 
 def process(

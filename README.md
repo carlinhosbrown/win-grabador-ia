@@ -9,7 +9,7 @@ Programa para Windows que graba el sonido de una reunión (Teams, Zoom, Meet o c
 1. Descarga `GrabadorIA-windows.zip` (en la pestaña *Actions* del repositorio, artefacto de la última ejecución, o en *Releases*).
 2. Descomprímelo en una carpeta tuya, por ejemplo `Documentos\GrabadorIA-app`. No hay instalador.
 3. Abre `GrabadorIA.exe`.
-4. En **Configuración…** elige el motor de resumen (ver más abajo) y, si usas Claude, pega tu clave de API.
+4. En **Configuración…** elige el proveedor de IA para el resumen (Claude, OpenAI, DeepSeek, Gemini, Ollama… ver más abajo), pega su clave de API y pulsa **Probar conexión**.
 5. Al empezar la reunión pulsa **● Grabar reunión**. Al terminar, **■ Detener y resumir**.
 6. El resumen aparece en la ventana. Todo se guarda en `Documentos\GrabadorIA\<fecha_hora>\`:
 
@@ -33,25 +33,59 @@ También puedes resumir una grabación que ya tengas (por ejemplo, la grabación
 ```
 Teams ──▶ altavoces ──▶ WASAPI loopback ─┐
                                           ├─▶ WAV 16 kHz ─▶ Whisper (LOCAL) ─▶ transcripción ─▶ resumen
-Micrófono ───────────────────────────────┘                                                  (Claude u Ollama)
+Micrófono ───────────────────────────────┘                                                  (proveedor de IA)
 ```
 
 - **Grabación**: siempre local.
 - **Transcripción**: siempre local, con [faster-whisper](https://github.com/SYSTRAN/faster-whisper). **El audio nunca sale del ordenador.**
-- **Resumen**: tú eliges el motor en Configuración.
+- **Resumen**: tú eliges el proveedor de IA en Configuración. Cada proveedor guarda su propia clave, modelo y URL, así que puedes cambiar de uno a otro sin volver a escribirlos.
 
-| Motor | Dónde se procesa | Ventajas | Inconvenientes |
+| Proveedor | Dónde se procesa | Clave | Modelo por defecto |
 |---|---|---|---|
-| `claude` (por defecto) | API de Anthropic (nube) | Mejor calidad, detecta bien tareas y responsables, rápido, admite reuniones muy largas | **Se envía el texto de la transcripción** (no el audio) a Anthropic. Necesita clave de API (de pago) y que la red de la empresa permita `api.anthropic.com` |
-| `ollama` | Tu ordenador | Nada sale del equipo | Calidad algo menor; necesita un PC con 16 GB de RAM o más; resumir es más lento |
-| `ninguno` | — | Solo transcribe | Sin resumen |
+| Claude (Anthropic) *(por defecto)* | Nube | <https://console.anthropic.com/> | `claude-sonnet-5-5` |
+| OpenAI (GPT) | Nube | <https://platform.openai.com/api-keys> | `gpt-6.2-sol` |
+| DeepSeek | Nube | <https://platform.deepseek.com/api_keys> | `deepseek-flash` |
+| Google Gemini | Nube | <https://aistudio.google.com/apikey> | `gemini-3.8-flash` |
+| Mistral AI | Nube | <https://console.mistral.ai/api-keys> | `mistral-large-latest` |
+| Groq | Nube | <https://console.groq.com/keys> | `llama-3.3-70b-versatile` |
+| OpenRouter (cientos de modelos con una sola clave) | Nube | <https://openrouter.ai/keys> | `anthropic/claude-sonnet-5-5` |
+| Azure OpenAI (cuenta de empresa) | Nube de tu empresa en Azure | Portal de Azure | el nombre de tu despliegue |
+| Ollama | **Tu ordenador** | — | `qwen2.5:7b` |
+| LM Studio | **Tu ordenador** | — | el que tengas cargado |
+| Otro compatible con OpenAI | Donde indique su URL | La del servicio | el que indiques |
+| Ninguno (solo transcribir) | — | — | — |
 
-**Sobre los datos de empresa**: antes de usar `claude` con reuniones confidenciales, consulta la política de tu empresa sobre servicios de IA en la nube. Por defecto, Anthropic no usa los datos enviados por la API para entrenar modelos, pero el texto sí sale de la red corporativa. Si hay dudas, usa `ollama` (100 % local).
+Los nombres de modelo cambian a menudo: puedes escribir cualquier otro en el campo *Modelo* (consulta la lista de modelos de cada proveedor).
+
+**Sobre los datos de empresa**: con cualquier proveedor en la nube **se envía el texto de la transcripción** (no el audio) a ese proveedor, y la red de la empresa debe permitir su dominio. Antes de usarlo con reuniones confidenciales, consulta la política de tu empresa sobre servicios de IA. Si tu empresa ya tiene Azure OpenAI, suele ser la opción aprobada. Si hay dudas, usa Ollama o LM Studio (100 % local).
+
+### Añadir otro proveedor
+
+Casi todos los servicios de IA actuales ofrecen una API **compatible con OpenAI**. Para usar uno que no esté en la lista:
+
+- **Rápido**: elige *Otro compatible con OpenAI* y escribe su URL base (normalmente acaba en `/v1`), el modelo y la clave.
+- **Con nombre propio** (para tener varios a la vez): añade una entrada a `custom_providers` en `%APPDATA%\GrabadorIA\config.json` y reinicia el programa:
+
+  ```json
+  "custom_providers": [
+    {
+      "id": "miproveedor",
+      "label": "Mi proveedor de IA",
+      "kind": "openai",
+      "base_url": "https://api.ejemplo.com/v1",
+      "model": "nombre-del-modelo",
+      "max_chars": 150000
+    }
+  ]
+  ```
+
+  `kind` puede ser `openai` (API compatible con OpenAI), `anthropic` (API de Claude, también la ofrecen otros, p. ej. `https://api.deepseek.com/anthropic`) u `ollama`. Campos opcionales: `needs_key` (por defecto `true`), `key_env` (variable de entorno con la clave), `auth_header` (`api-key` para servicios tipo Azure), `local` y `help`. La clave se escribe después en Configuración como en los demás.
+- **En el código**: los proveedores están en `grabador/providers.py`. Un servicio compatible con OpenAI es una línea en `BUILTIN`; un tipo de API distinto es una función registrada en `KINDS`.
 
 ### Usar Ollama (100 % local, sin admin)
 1. Instala Ollama desde <https://ollama.com/download>. El instalador de Windows se instala en tu perfil de usuario (`%LOCALAPPDATA%`) y no pide permisos de administrador. *(Si tu empresa bloquea instaladores, no podrás usar esta opción.)*
 2. En una terminal: `ollama pull qwen2.5:7b`
-3. En Configuración elige `ollama` y el modelo `qwen2.5:7b`.
+3. En Configuración elige *Ollama (local)* y el modelo `qwen2.5:7b`.
 
 ## Modelos de transcripción
 
@@ -77,13 +111,14 @@ Si la red de la empresa bloquea huggingface.co, descarga el modelo en otra red (
   .\.venv\Scripts\pip install -r requirements.txt
   .\.venv\Scripts\python -m grabador
   ```
-- **Proxy corporativo**: la llamada a Claude respeta las variables `HTTPS_PROXY`/`HTTP_PROXY`.
+- **Proxy corporativo**: las llamadas a los proveedores en la nube usan el proxy configurado en Windows o las variables `HTTPS_PROXY`/`HTTP_PROXY`. Ollama y LM Studio (locales) no pasan por el proxy.
+- **Error 401/403 al probar la conexión**: clave incorrecta o sin saldo. **No se pudo conectar**: la red de la empresa bloquea ese dominio o la URL está mal.
 - **La pista del sistema queda en silencio**: comprueba que el dispositivo elegido en "Sonido del sistema" es por donde realmente suena Teams (Teams puede usar unos auriculares distintos del dispositivo predeterminado de Windows).
 - Los errores se guardan en `%APPDATA%\GrabadorIA\grabador.log`.
 
-## Clave de API de Anthropic
+## Claves de API
 
-Créala en <https://console.anthropic.com/>. Se guarda en el **Administrador de credenciales de Windows** de tu usuario (no en un archivo de texto). También puedes definir la variable de entorno de usuario `ANTHROPIC_API_KEY`.
+Cada clave se guarda en el **Administrador de credenciales de Windows** de tu usuario (no en un archivo de texto). También puedes definirla como variable de entorno de usuario: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_OPENAI_API_KEY` (para el resto, `GRABADORIA_<ID>_API_KEY`). Si existe la variable de entorno, tiene prioridad.
 
 ## Línea de comandos
 
@@ -93,6 +128,6 @@ python -m grabador --procesar "C:\ruta\reunion.mp4"
 
 ## Desarrollo
 
-- Código en `grabador/` (Python 3.11+): `recorder.py` (captura WASAPI), `audio.py` (remuestreo y mezcla), `transcriber.py` (Whisper), `summarizer.py` (prompts y motores), `pipeline.py`, `app.py` (interfaz tkinter).
+- Código en `grabador/` (Python 3.11+): `recorder.py` (captura WASAPI), `audio.py` (remuestreo y mezcla), `transcriber.py` (Whisper), `summarizer.py` (prompts), `providers.py` (proveedores de IA), `pipeline.py`, `app.py` (interfaz tkinter).
 - Tests: `pip install -r requirements-dev.txt && python -m pytest`.
 - Compilar el `.exe` en Windows: `.\build.ps1` (sin admin). GitHub Actions lo compila automáticamente en cada push y PR y lo publica como artefacto; al crear una etiqueta `v*` lo adjunta a una *Release*.

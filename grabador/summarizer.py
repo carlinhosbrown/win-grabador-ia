@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
-import urllib.request
 from typing import Callable
 
-LLMCall = Callable[[str, str], str]  # (system, user) -> texto
+from .providers import LLMCall
 
 SYSTEM_PROMPT = """Eres un asistente que redacta actas de reuniones de trabajo de forma fiel y concisa.
 Trabajas solo con lo que aparece en la transcripción: no inventes datos, nombres, fechas ni compromisos.
@@ -102,40 +100,3 @@ def summarize(
     combined = FINAL_FROM_NOTES.format(notes="\n\n".join(notes))
     return llm(system, SUMMARY_TEMPLATE.format(language=language, transcript=combined))
 
-
-def claude_llm(api_key: str, model: str) -> LLMCall:
-    import anthropic
-
-    client = anthropic.Anthropic(api_key=api_key, max_retries=3)
-
-    def call(system: str, user: str) -> str:
-        response = client.messages.create(
-            model=model,
-            max_tokens=8000,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
-        return "".join(block.text for block in response.content if block.type == "text").strip()
-
-    return call
-
-
-def ollama_llm(url: str, model: str, num_ctx: int = 16384) -> LLMCall:
-    endpoint = url.rstrip("/") + "/api/chat"
-
-    def call(system: str, user: str) -> str:
-        body = json.dumps(
-            {
-                "model": model,
-                "stream": False,
-                "options": {"num_ctx": num_ctx, "temperature": 0.2},
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            }
-        ).encode("utf-8")
-        req = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"})
-        # Ollama es local: se ignora el proxy corporativo
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=1800) as resp:
-            return json.loads(resp.read().decode("utf-8"))["message"]["content"].strip()
-
-    return call

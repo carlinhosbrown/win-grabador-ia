@@ -1,6 +1,6 @@
 import numpy as np
 
-from grabador import pipeline, summarizer
+from grabador import pipeline
 from grabador.audio import Track
 from grabador.config import Config
 from grabador.transcriber import Segment
@@ -55,10 +55,14 @@ def test_process_skips_silent_mic(tmp_path, monkeypatch):
 
 
 def test_build_llm_requires_key(monkeypatch):
-    monkeypatch.setattr(pipeline, "get_api_key", lambda: "")
     import pytest
 
+    from grabador import providers
+
+    monkeypatch.setattr(providers, "get_api_key", lambda p: "")
     with pytest.raises(RuntimeError, match="clave"):
         pipeline.build_llm(Config(provider="claude"))
+    with pytest.raises(RuntimeError, match="DeepSeek"):
+        pipeline.build_llm(Config(provider="deepseek"))
     assert pipeline.build_llm(Config(provider="ninguno"))[0] is None
     assert callable(pipeline.build_llm(Config(provider="ollama"))[0])
